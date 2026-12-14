@@ -39,6 +39,8 @@ Full-history test-data submodule setup took about 42 seconds per test job. A sha
 
 ## Evidence and next steps
 
+The subsequent [controlled CPU scaling experiment](SCALING.md#results-december-14-2026) separates fresh compilation, test execution, and coverage reporting on the same eight-vCPU machine. It measures SMT/affinity scaling rather than a cross-provider speed advantage.
+
 - [Build 5: first complete four-workload run](https://buildkite.com/owen-mehegan-1/datafusion-hosted-ci-demo/builds/5).
 - [Build 7: repeat run and image reuse](https://buildkite.com/owen-mehegan-1/datafusion-hosted-ci-demo/builds/7).
 - [Build 8: prepared-image scheduling and restored cache marker](https://buildkite.com/owen-mehegan-1/datafusion-hosted-ci-demo/builds/8).
