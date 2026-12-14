@@ -21,6 +21,14 @@ esac
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 output="target/buildkite-demo/$workload"
 mkdir -p "$output"
+cache_marker="target/.buildkite-demo-cache/$workload.txt"
+if [[ -f "$cache_marker" ]]; then
+  cp "$cache_marker" "$output/previous-cache-success.txt"
+  echo 'A previous successful workload marker was restored; this does not establish an entire-volume cache hit.'
+else
+  rm -f "$output/previous-cache-success.txt"
+  echo 'No previous successful workload marker was found; this does not establish an entire-volume cache miss.'
+fi
 # Do not let artifacts from a previous successful attempt describe a failed retry.
 rm -f "$output"/*.time.txt "$output"/*.json
 printf 'phase\texit_code\n' > "$output/phases.tsv"
@@ -53,6 +61,8 @@ run_phase() {
   return "$status"
 }
 
+source_sha=$(git rev-parse HEAD)
+
 # An explicit allowlist keeps Buildkite, registry, AWS, and Codecov secrets out
 # of artifacts. Never collect the full environment or Cargo configuration.
 {
@@ -63,7 +73,12 @@ run_phase() {
   if [[ -r /proc/meminfo ]]; then cat /proc/meminfo; fi
   if [[ -r /etc/os-release ]]; then cat /etc/os-release; fi
   df -h .
-  git rev-parse HEAD
+  printf 'source_sha=%s\n' "$source_sha"
+  if [[ -f "$output/previous-cache-success.txt" ]]; then
+    echo 'cache_marker_evidence=previous-cache-success.txt'
+  else
+    echo 'cache_marker_evidence=none'
+  fi
   git status --porcelain
   git submodule status --recursive
   git hash-object Cargo.lock .github/workflows/rust.yml xtask/src/ci_steps.rs \
@@ -142,3 +157,19 @@ case "$workload" in
       --features avro,json,backtrace,extended_tests,recursive_protection,parquet_encryption
     ;;
 esac
+
+# Publish only after every required phase succeeds. Rename within the same
+# directory so a failed write cannot replace the last successful marker.
+mkdir -p "$(dirname "$cache_marker")"
+marker_time=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+marker_tmp=$(mktemp "$cache_marker.tmp.XXXXXX")
+trap 'rm -f "$marker_tmp"' EXIT
+{
+  printf 'source_sha=%s\n' "$source_sha"
+  printf 'utc_time=%s\n' "$marker_time"
+  printf 'workload=%s\n' "$workload"
+  if [[ -n ${BUILDKITE_JOB_ID:-} ]]; then
+    printf 'buildkite_job_id=%q\n' "$BUILDKITE_JOB_ID"
+  fi
+} > "$marker_tmp"
+mv -f "$marker_tmp" "$cache_marker"

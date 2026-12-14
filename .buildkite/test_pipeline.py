@@ -143,6 +143,18 @@ class PipelineTests(unittest.TestCase):
         longest = self.all_steps(BUILDKITE_DEMO_CACHE_EPOCH="Z" * 24)
         self.assertTrue(all(len(s["cache"]["name"]) <= 100 for s in longest if "cache" in s))
 
+    def test_prebuilt_image_environment_skips_builder(self):
+        result = self.generate(None, BUILDKITE_DEMO_IMAGE=IMAGE)
+        self.assertEqual([step["key"] for step in result["steps"]], ["fmt", "check"])
+        self.assertTrue(all(step["image"] == IMAGE for step in result["steps"]))
+        self.assertEqual(self.generate(IMAGE, BUILDKITE_DEMO_IMAGE="invalid"), self.generate(IMAGE))
+        for invalid in ("", "rust:latest", "${REGISTRY}/image"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.generate(None, BUILDKITE_DEMO_IMAGE=invalid)
+        result = self.cli(BUILDKITE_DEMO_IMAGE=IMAGE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["steps"][0]["image"], IMAGE)
+
     def test_valid_images(self):
         for reference in (IMAGE, "docker.io/library/rust:1.99.1@sha256:" + "1" * 64,
                           "registry.internal:5000/team/demo@sha256:" + "0" * 64):

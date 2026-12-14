@@ -41,6 +41,8 @@ bk api --org owen-mehegan-1 --method POST \
 
 The initial default-agent job generates an image-build step. That step builds or reuses an image in the cluster's internal registry, resolves its digest, and uploads the selected workload steps. Workloads share a pipeline-scoped concurrency limit of two. They do not wait for the workspace check before starting.
 
+For repeated measurements, set `BUILDKITE_DEMO_IMAGE` to the digest-pinned reference in the image step's `image.txt` artifact. The initial uploader then schedules workloads directly, avoiding another image-inspection job. The reference must belong to the current cluster's registry or a public registry. Remove this override when updating the Dockerfile.
+
 The Dockerfile pins the Rust base image by digest and verifies the coverage tool download. Debian packages are resolved when the image is first built. Repeated runs reuse the published image for the same Dockerfile, so the workload image stays constant within an experiment. Update the Dockerfile to select a new image and refresh its packages.
 
 ## Workloads
@@ -73,7 +75,7 @@ This configuration is only for trusted, manually selected fork commits. Do not e
 
 ## Measurements and local checks
 
-Each workload writes an allowlisted environment fingerprint, per-command GNU time reports, and exit statuses under `target/buildkite-demo/WORKLOAD/`. Coverage also publishes both Codecov JSON reports. Failed commands keep their exit status, and artifact collection still runs through Buildkite's `artifact_paths` handling.
+Each workload writes an allowlisted environment fingerprint, per-command GNU time reports, and exit statuses under `target/buildkite-demo/WORKLOAD/`. A successful workload also saves a marker in `target/.buildkite-demo-cache/`. Later runs copy a restored marker to the artifacts as evidence of previous successful work in that target directory. Marker presence does not establish that every relevant cached file was restored, and absence does not prove a volume miss. Coverage also publishes both Codecov JSON reports. Failed commands keep their exit status, and artifact collection still runs through Buildkite's `artifact_paths` handling.
 
 Use Buildkite job timestamps to include checkout, cache attachment, and finalization in job-level comparisons. The command reports alone exclude that overhead. Compare the same source revision and validation scope, distinguish seeded and unseeded runs, and report the queue size and cache state. GitHub runs using Runs-On are not standard GitHub-hosted runner baselines.
 

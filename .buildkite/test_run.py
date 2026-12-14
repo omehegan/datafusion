@@ -86,7 +86,7 @@ class RunnerTests(unittest.TestCase):
         self.env = os.environ.copy()
         for key in (*RUNTIME, "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS",
                     "RUSTDOCFLAGS", "CARGO_TARGET_DIR", "BUILDKITE_DEMO_INIT_SUBMODULES",
-                    "BUILDKITE_DEMO_PULL_RUSTFS", "FAIL_COMMAND", "MUTATE_FMT", "MISSING_REPORT"):
+                    "BUILDKITE_DEMO_PULL_RUSTFS", "BUILDKITE_JOB_ID", "FAIL_COMMAND", "MUTATE_FMT", "MISSING_REPORT"):
             self.env.pop(key, None)
         self.env.update({
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
@@ -128,6 +128,7 @@ class RunnerTests(unittest.TestCase):
                                 cwd=self.root, env={**self.env, **env},
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        self.last_stdout = result.stdout
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def cargo_calls(self, calls):
@@ -257,6 +258,52 @@ class RunnerTests(unittest.TestCase):
         self.assertIn(pull, [call["cmd"] for call in calls])
         self.assertEqual(self.cargo_calls(calls)[-1]["cmd"], CLI)
         self.assertIn("rustfs-pull\t37", (self.output("cli") / "phases.tsv").read_text())
+
+    def test_cache_marker_tracks_success_without_advancing_on_failure(self):
+        marker = self.repo / "target/.buildkite-demo-cache/check.txt"
+        previous = self.output("check") / "previous-cache-success.txt"
+        self.run_workload("check", BUILDKITE_JOB_ID="first-job")
+        self.assertIn("No previous successful workload marker was found", self.last_stdout)
+        self.assertFalse(previous.exists())
+        first = marker.read_text()
+        sha = subprocess.check_output([self.real_git, "rev-parse", "HEAD"],
+                                      cwd=self.repo, text=True).strip()
+        self.assertIn("source_sha=" + sha, first)
+        self.assertRegex(first, r"utc_time=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+        self.assertIn("workload=check\n", first)
+        self.assertIn("buildkite_job_id=first-job\n", first)
+        self.assertNotIn("must-not-be-recorded", first)
+
+        self.run_workload("check", BUILDKITE_JOB_ID="second-job")
+        self.assertIn("A previous successful workload marker was restored", self.last_stdout)
+        self.assertEqual(previous.read_text(), first)
+        second = marker.read_text()
+        self.assertIn("buildkite_job_id=second-job\n", second)
+        self.assertNotEqual(first, second)
+        self.assertIn("cache_marker_evidence=previous-cache-success.txt",
+                      (self.output("check") / "fingerprint.txt").read_text())
+
+        self.run_workload("check", status=37, BUILDKITE_JOB_ID="failed-job",
+                          FAIL_COMMAND="cargo xtask ci step check workspace")
+        self.assertEqual(marker.read_text(), second)
+        self.assertEqual(previous.read_text(), second)
+        self.assertEqual(list(marker.parent.glob("*.tmp.*")), [])
+
+    def test_absent_cache_marker_removes_stale_evidence_even_on_failure(self):
+        marker = self.repo / "target/.buildkite-demo-cache/check.txt"
+        previous = self.output("check") / "previous-cache-success.txt"
+        self.run_workload("check")
+        self.assertNotIn("buildkite_job_id=", marker.read_text())
+        self.run_workload("check")
+        self.assertTrue(previous.exists())
+        marker.unlink()
+        self.run_workload("check", status=37,
+                          FAIL_COMMAND="cargo xtask ci step check workspace")
+        self.assertFalse(previous.exists())
+        self.assertFalse(marker.exists())
+        self.assertIn("No previous successful workload marker was found", self.last_stdout)
+        self.assertIn("cache_marker_evidence=none",
+                      (self.output("check") / "fingerprint.txt").read_text())
 
     def test_invalid_workload_fails_without_running_commands(self):
         self.assertEqual(self.run_workload("not-a-workload", status=2), [])

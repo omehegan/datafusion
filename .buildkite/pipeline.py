@@ -86,6 +86,8 @@ def cache_name(workload, image, epoch, root=ROOT):
 
 def generate(image, env, root=ROOT):
     queue, large_queue, slug, epoch, mode, workloads = settings(env)
+    if image is None:
+        image = env.get("BUILDKITE_DEMO_IMAGE")
     if image is not None and (len(image) > 512 or not IMAGE.fullmatch(image)):
         raise ValueError("--image requires a registry/repository@sha256:<64 lowercase "
                          "hex digits> reference (an optional tag is allowed)")
@@ -141,7 +143,7 @@ def main():
                "reuse the epoch for best-effort warm volumes, not guaranteed hits.",
     )
     parser.add_argument("--image", help="digest-pinned public or internal registry image; "
-                        "omit to build and upload the image first")
+                        "overrides BUILDKITE_DEMO_IMAGE; omit both to build the image first")
     args = parser.parse_args()
     try:
         pipeline = generate(args.image, os.environ)
