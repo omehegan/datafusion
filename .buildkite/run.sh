@@ -96,7 +96,7 @@ source_sha=$(git rev-parse HEAD)
 case "$workload" in
   coverage|cli|extended-validation)
     if [[ ${BUILDKITE_DEMO_INIT_SUBMODULES:-0} == 1 ]]; then
-      run_phase submodules git submodule update --init --recursive --depth 1
+      run_phase submodules git submodule update --init --recursive
     fi
     ;;
 esac

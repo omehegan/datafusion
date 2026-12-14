@@ -57,7 +57,7 @@ The Dockerfile pins the Rust base image by digest and verifies the coverage tool
 | `compliance-clippy`   | The exact all-targets, all-features command required by the repository's agent instructions |
 | `extended-validation` | The extended workspace test command required by the repository's agent instructions         |
 
-`BUILDKITE_DEMO_WORKLOADS` selects a comma-separated list and defaults to `fmt,check`. Coverage explicitly uses `--coverage` with both current xtask commands. The CLI workload does not inherit the compiler flags from the container-based GitHub jobs. Test workloads initialize test-data submodules at their recorded commits with shallow history. They do not follow the submodules' branch tips.
+`BUILDKITE_DEMO_WORKLOADS` selects a comma-separated list and defaults to `fmt,check`. Coverage explicitly uses `--coverage` with both current xtask commands. The CLI workload does not inherit the compiler flags from the container-based GitHub jobs. Test workloads initialize test-data submodules at their recorded commits.
 
 The CLI tests need a working Docker daemon and reachable container ports. Inspect their output for skipped storage tests, even when the command passes. Coverage reports are stored as artifacts, not uploaded to Codecov. This demo does not configure Test Engine collection or automatic test splitting.
 
