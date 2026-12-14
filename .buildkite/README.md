@@ -75,6 +75,8 @@ This configuration is only for trusted, manually selected fork commits. Do not e
 
 ## Measurements and local checks
 
+The separate [CPU scaling experiment](SCALING.md) measures compilation, test execution, and reporting under topology-aware four- and eight-thread affinity limits on the same hosted machine. It is manually scheduled and does not change the normal workload selector.
+
 Each workload writes an allowlisted environment fingerprint, per-command GNU time reports, and exit statuses under `target/buildkite-demo/WORKLOAD/`. A successful workload also saves a marker in `target/.buildkite-demo-cache/`. Later runs copy a restored marker to the artifacts as evidence of previous successful work in that target directory. Marker presence does not establish that every relevant cached file was restored, and absence does not prove a volume miss. Coverage also publishes both Codecov JSON reports. Failed commands keep their exit status, and artifact collection still runs through Buildkite's `artifact_paths` handling.
 
 Use Buildkite job timestamps to include checkout, cache attachment, and finalization in job-level comparisons. The command reports alone exclude that overhead. Compare the same source revision and validation scope, distinguish seeded and unseeded runs, and report the queue size and cache state. GitHub runs using Runs-On are not standard GitHub-hosted runner baselines.
