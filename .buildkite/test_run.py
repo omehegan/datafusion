@@ -244,7 +244,7 @@ class RunnerTests(unittest.TestCase):
         for workload in ("fmt", "check", "clippy", "compliance-clippy", "coverage", "cli", "extended-validation"):
             with self.subTest(workload=workload):
                 calls = self.run_workload(workload)
-                update = ["git", "submodule", "update", "--init", "--recursive"]
+                update = ["git", "submodule", "update", "--init", "--recursive", "--depth", "1"]
                 self.assertNotIn(update, [call["cmd"] for call in calls])
                 calls = self.run_workload(workload, BUILDKITE_DEMO_INIT_SUBMODULES="1")
                 self.assertEqual(update in [call["cmd"] for call in calls],
