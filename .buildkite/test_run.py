@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+"""Runner contract tests. Cargo, Docker, and GNU time are always stubbed."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = {
+    "RUST_BACKTRACE": "1",
+    "RUSTFLAGS": "-C debuginfo=line-tables-only",
+    "CARGO_INCREMENTAL": "0",
+    "CARGO_HTTP_MULTIPLEXING": "false",
+    "CARGO_NET_RETRY": "10",
+    "CARGO_HTTP_RETRY": "10",
+}
+WORKSPACE = ["cargo", "xtask", "ci", "step", "test", "workspace", "--coverage"]
+SLT = ["cargo", "xtask", "ci", "step", "test", "slt", "--coverage"]
+CLI = ["cargo", "xtask", "ci", "step", "test", "cli"]
+EXTENDED = [
+    "cargo", "test", "--profile", "ci",
+    "--exclude", "datafusion-examples", "--exclude", "datafusion-benchmarks",
+    "--exclude", "datafusion-cli", "--workspace", "--lib", "--tests", "--bins",
+    "--features", "avro,json,backtrace,extended_tests,recursive_protection,parquet_encryption",
+]
+STUB = r'''
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+keys = json.loads(os.environ["RUNTIME_KEYS"])
+with open(os.environ["COMMAND_LOG"], "a") as log:
+    log.write(json.dumps({"cmd": [name] + args,
+                          "env": {key: os.environ.get(key) for key in keys}}) + "\n")
+if name == "time":
+    assert args[:2] == ["-v", "-o"], args
+    status = subprocess.call(args[3:])
+    Path(args[2]).write_text("GNU time stub: exit status %s\n" % status)
+    sys.exit(status)
+if name == "git":
+    sys.exit(subprocess.call([os.environ["REAL_GIT"]] + args))
+if name in ("timeout", "retry"):
+    sys.exit(subprocess.call(args[1:] if name == "timeout" else args))
+if os.environ.get("FAIL_COMMAND") == " ".join([name] + args):
+    sys.exit(37)
+if name == "cargo":
+    if args[:1] == ["fmt"] and os.environ.get("MUTATE_FMT"):
+        Path("tracked").write_text("changed by formatter\n")
+    if args[:4] == ["xtask", "ci", "step", "test"] and "--coverage" in args:
+        if os.environ.get("MISSING_REPORT") != args[4]:
+            report = "codecov-slt.json" if args[4] == "slt" else "codecov.json"
+            Path("target", report).write_text(json.dumps({"suite": args[4]}))
+print(name + " stub")
+'''
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="buildkite-run-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.real_git = shutil.which("git")
+        for command in ("cargo", "rustc", "docker", "git", "time", "retry", "timeout"):
+            path = self.bin / command
+            path.write_text(f"#!{sys.executable}\n" + STUB)
+            path.chmod(0o755)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.log = self.root / "commands.jsonl"
+        self.env = os.environ.copy()
+        for key in (*RUNTIME, "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS",
+                    "RUSTDOCFLAGS", "CARGO_TARGET_DIR", "BUILDKITE_DEMO_INIT_SUBMODULES",
+                    "BUILDKITE_DEMO_PULL_RUSTFS", "FAIL_COMMAND", "MUTATE_FMT", "MISSING_REPORT"):
+            self.env.pop(key, None)
+        self.env.update({
+            "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+            "REAL_GIT": self.real_git,
+            "COMMAND_LOG": str(self.log),
+            "RUNTIME_KEYS": json.dumps(list(RUNTIME)),
+            "AWS_SECRET_ACCESS_KEY": "must-not-be-recorded",
+        })
+        # Production intentionally requires /usr/bin/time from the Linux image.
+        # Replace only that executable in the fixture, so macOS can run tests.
+        runner = (ROOT / ".buildkite/run.sh").read_text()
+        self.put(".buildkite/run.sh", runner.replace("/usr/bin/time", str(self.bin / "time")))
+        for path in ("Cargo.lock", ".github/workflows/rust.yml", "xtask/src/ci_steps.rs",
+                     ".github/actions/setup-rust-runtime/action.yaml"):
+            self.put(path, "fingerprint fixture\n")
+        self.put(".gitignore", "target\n")
+        self.put("tracked", "original\n")
+        self.put("ci/scripts/rust_clippy.sh", (ROOT / "ci/scripts/rust_clippy.sh").read_text())
+        self.put("ci/scripts/utils/git.sh", (ROOT / "ci/scripts/utils/git.sh").read_text())
+        (self.repo / "ci/scripts/rust_clippy.sh").chmod(0o755)
+        self.put("ci/scripts/retry", f"#!/usr/bin/env bash\nexec '{self.bin / 'retry'}' \"$@\"\n")
+        (self.repo / "ci/scripts/retry").chmod(0o755)
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture")
+
+    def put(self, path, content):
+        destination = self.repo / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(content)
+
+    def git(self, *args):
+        subprocess.run([self.real_git, *args], cwd=self.repo, env=self.env,
+                       check=True, capture_output=True, text=True)
+
+    def run_workload(self, workload, status=0, **env):
+        self.log.write_text("")
+        result = subprocess.run(["bash", str(self.repo / ".buildkite/run.sh"), workload],
+                                cwd=self.root, env={**self.env, **env},
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def cargo_calls(self, calls):
+        return [call for call in calls if call["cmd"][0] == "cargo"
+                and call["cmd"][1:] != ["--version"]]
+
+    def output(self, workload):
+        return self.repo / "target/buildkite-demo" / workload
+
+    def test_dispatch_and_shared_flags(self):
+        cases = {
+            "check": [["cargo", "xtask", "ci", "step", "check", "workspace"]],
+            "coverage": [WORKSPACE, SLT],
+            "clippy": [
+                ["cargo", "clippy", "--all-targets", "--workspace", "--features",
+                 "avro,integration-tests,extended_tests", "--", "-D", "warnings"],
+                ["cargo", "clippy", "--all-targets", "--workspace", "--all-features",
+                 "--", "-D", "warnings"],
+            ],
+            "extended-validation": [EXTENDED],
+        }
+        for workload, expected in cases.items():
+            with self.subTest(workload=workload):
+                calls = self.cargo_calls(self.run_workload(workload))
+                self.assertEqual([call["cmd"] for call in calls], expected)
+                for call in calls:
+                    self.assertEqual(call["env"], RUNTIME)
+                output = self.output(workload)
+                self.assertTrue(list(output.glob("*.time.txt")))
+                fingerprint = (output / "fingerprint.txt").read_text()
+                self.assertIn("RUSTFLAGS=" + RUNTIME["RUSTFLAGS"], fingerprint)
+                self.assertNotIn("must-not-be-recorded", fingerprint)
+
+    def test_cli_and_compliance_do_not_inject_runtime_flags(self):
+        for workload, expected in (
+            ("cli", CLI),
+            ("compliance-clippy", ["cargo", "clippy", "--all-targets", "--all-features",
+                                   "--", "-D", "warnings"]),
+        ):
+            calls = self.cargo_calls(self.run_workload(workload, RUSTFLAGS="native-flags"))
+            self.assertEqual([call["cmd"] for call in calls], [expected])
+            self.assertEqual(calls[0]["env"]["RUSTFLAGS"], "native-flags")
+            self.assertIsNone(calls[0]["env"]["CARGO_INCREMENTAL"])
+
+    def test_fmt_formats_then_checks_then_checks_diff(self):
+        calls = self.run_workload("fmt")
+        self.assertEqual([c["cmd"] for c in self.cargo_calls(calls)], [
+            ["cargo", "fmt", "--all"], ["cargo", "fmt", "--all", "--", "--check"],
+        ])
+        self.assertEqual(calls[-1]["cmd"], ["git", "diff", "--exit-code"])
+        self.run_workload("fmt", status=1, MUTATE_FMT="1")
+
+    def test_command_failures_propagate_and_stop(self):
+        cases = [
+            ("fmt", "cargo fmt --all"),
+            ("fmt", "cargo fmt --all -- --check"),
+            ("check", "cargo xtask ci step check workspace"),
+            ("coverage", " ".join(WORKSPACE)),
+            ("coverage", " ".join(SLT)),
+            ("clippy", "cargo clippy --all-targets --workspace --features avro,integration-tests,extended_tests -- -D warnings"),
+            ("cli", " ".join(CLI)),
+            ("compliance-clippy", "cargo clippy --all-targets --all-features -- -D warnings"),
+            ("extended-validation", " ".join(EXTENDED)),
+        ]
+        for workload, failed in cases:
+            with self.subTest(workload=workload, command=failed):
+                calls = self.run_workload(workload, status=37, FAIL_COMMAND=failed)
+                self.assertEqual(" ".join(self.cargo_calls(calls)[-1]["cmd"]), failed)
+                output = self.output(workload)
+                self.assertTrue((output / "phases.tsv").read_text().endswith("\t37\n"))
+                self.assertIn("exit status 37", "".join(
+                    report.read_text() for report in output.glob("*.time.txt")))
+                if workload == "coverage":
+                    self.assertEqual(list(output.glob("*.json")), [])
+
+    def test_coverage_copies_both_reports_and_removes_stale_outputs(self):
+        self.run_workload("coverage")
+        output = self.output("coverage")
+        self.assertEqual(json.loads((output / "codecov.json").read_text()), {"suite": "workspace"})
+        self.assertEqual(json.loads((output / "codecov-slt.json").read_text()), {"suite": "slt"})
+        self.run_workload("coverage", status=37, FAIL_COMMAND=" ".join(WORKSPACE))
+        self.assertFalse((self.repo / "target/codecov.json").exists())
+        self.assertFalse((output / "codecov.json").exists())
+
+    def test_missing_coverage_report_fails(self):
+        self.run_workload("coverage")
+        self.run_workload("coverage", status=1, MISSING_REPORT="slt")
+        self.assertEqual(list(self.output("coverage").glob("*.json")), [])
+
+    def test_coverage_cleanliness_including_staged_and_untracked_files(self):
+        for state in ("untracked", "tracked", "staged"):
+            with self.subTest(state=state):
+                if state == "untracked":
+                    self.put("unexpected", "temporary file\n")
+                else:
+                    self.put("tracked", "dirty\n")
+                    if state == "staged":
+                        self.git("add", "tracked")
+                self.run_workload("coverage", status=1)
+                self.assertFalse((self.output("coverage") / "codecov.json").exists())
+                if state == "untracked":
+                    (self.repo / "unexpected").unlink()
+                self.git("reset", "--hard", "-q")
+
+    def test_coverage_allows_historical_false_and_ignored_outputs(self):
+        self.put("false", "historical cache file\n")
+        self.run_workload("coverage")
+        (self.repo / "false").unlink()
+        self.put("false/entry", "historical cache directory\n")
+        self.run_workload("coverage")
+
+    def test_submodules_are_opt_in_and_test_only(self):
+        for workload in ("fmt", "check", "clippy", "compliance-clippy", "coverage", "cli", "extended-validation"):
+            with self.subTest(workload=workload):
+                calls = self.run_workload(workload)
+                update = ["git", "submodule", "update", "--init", "--recursive"]
+                self.assertNotIn(update, [call["cmd"] for call in calls])
+                calls = self.run_workload(workload, BUILDKITE_DEMO_INIT_SUBMODULES="1")
+                self.assertEqual(update in [call["cmd"] for call in calls],
+                                 workload in ("coverage", "cli", "extended-validation"))
+
+    def test_optional_rustfs_prepull_warns_but_cli_still_runs(self):
+        calls = self.run_workload("cli")
+        pull = ["docker", "pull", "docker.io/rustfs/rustfs:1.0.0"]
+        self.assertNotIn(pull, [call["cmd"] for call in calls])
+        calls = self.run_workload("cli", BUILDKITE_DEMO_PULL_RUSTFS="1", FAIL_COMMAND=" ".join(pull))
+        self.assertIn(pull, [call["cmd"] for call in calls])
+        self.assertEqual(self.cargo_calls(calls)[-1]["cmd"], CLI)
+        self.assertIn("rustfs-pull\t37", (self.output("cli") / "phases.tsv").read_text())
+
+    def test_invalid_workload_fails_without_running_commands(self):
+        self.assertEqual(self.run_workload("not-a-workload", status=2), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
