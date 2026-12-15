@@ -8,6 +8,8 @@ SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one
 
 These exploratory measurements were collected on December 14, 2026. The shadow pipeline works, but they do not establish a repeatable overall CI speed advantage over DataFusion's existing configuration.
 
+The December 15 [critical-path follow-up](CRITICAL_PATH.md#results-december-15-2026) did not meet the go/no-go target beyond a modeled Actions dependency cleanup. The current recommendation is to stop the migration experiment rather than extend it to the full workflow. The observations below are the initial findings, not evidence overriding that decision.
+
 ## Scope and validation
 
 The source baseline is Apache DataFusion commit `7869e46db3afde840a4f09f7685a7c4c54d39e11`. The fork's `buildkite-hosted-demo` branch changes only `.buildkite/` files. All Buildkite workloads used Linux AMD64 agents with 8 vCPU and 32 GB RAM, with at most two workloads running concurrently.
