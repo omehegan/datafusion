@@ -75,6 +75,8 @@ This configuration is only for trusted, manually selected fork commits. Do not e
 
 ## Measurements and local checks
 
+The [critical-path go/no-go experiment](CRITICAL_PATH.md) adds a separately scheduled six-job prototype with verified artifact handoffs. It evaluates improvement beyond an explicitly modeled Actions dependency cleanup before investing in full workflow parity.
+
 The separate [CPU scaling experiment](SCALING.md) measures compilation, test execution, and reporting under topology-aware four- and eight-thread affinity limits on the same hosted machine. It is manually scheduled and does not change the normal workload selector.
 
 Each workload writes an allowlisted environment fingerprint, per-command GNU time reports, and exit statuses under `target/buildkite-demo/WORKLOAD/`. A successful workload also saves a marker in `target/.buildkite-demo-cache/`. Later runs copy a restored marker to the artifacts as evidence of previous successful work in that target directory. Marker presence does not establish that every relevant cached file was restored, and absence does not prove a volume miss. Coverage also publishes both Codecov JSON reports. Failed commands keep their exit status, and artifact collection still runs through Buildkite's `artifact_paths` handling.

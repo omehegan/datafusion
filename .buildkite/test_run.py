@@ -8,6 +8,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,25 @@ RUNTIME = {
 WORKSPACE = ["cargo", "xtask", "ci", "step", "test", "workspace", "--coverage"]
 SLT = ["cargo", "xtask", "ci", "step", "test", "slt", "--coverage"]
 CLI = ["cargo", "xtask", "ci", "step", "test", "cli"]
+DOCTEST = ["cargo", "xtask", "ci", "step", "test", "doctest"]
+DATAFUSION_VARIANTS = [
+    "default", "no-default", "nested_expressions", "array_expressions", "avro", "backtrace",
+    "compression", "crypto_expressions", "datetime_expressions", "encoding_expressions",
+    "force_hash_collisions", "math_expressions", "parquet", "regex_expressions",
+    "recursive_protection", "serde", "sql", "string_expressions", "unicode_expressions",
+    "parquet_encryption",
+]
+SUBSTRAIT_VARIANTS = ["default", "no-default", "physical", "protoc"]
+FEATURE_COMMANDS = {
+    "datafusion-features": [
+        ["cargo", "xtask", "ci", "step", "check", "datafusion", variant]
+        for variant in DATAFUSION_VARIANTS
+    ],
+    "substrait-features": [
+        ["cargo", "xtask", "ci", "step", "check", "datafusion-substrait", variant]
+        for variant in SUBSTRAIT_VARIANTS
+    ],
+}
 EXTENDED = [
     "cargo", "test", "--profile", "ci",
     "--exclude", "datafusion-examples", "--exclude", "datafusion-benchmarks",
@@ -149,10 +169,13 @@ class RunnerTests(unittest.TestCase):
                  "--", "-D", "warnings"],
             ],
             "extended-validation": [EXTENDED],
+            "doctest": [DOCTEST],
+            **FEATURE_COMMANDS,
         }
         for workload, expected in cases.items():
             with self.subTest(workload=workload):
-                calls = self.cargo_calls(self.run_workload(workload))
+                calls = self.cargo_calls(self.run_workload(
+                    workload, **{key: "inherited-value" for key in RUNTIME}))
                 self.assertEqual([call["cmd"] for call in calls], expected)
                 for call in calls:
                     self.assertEqual(call["env"], RUNTIME)
@@ -192,6 +215,7 @@ class RunnerTests(unittest.TestCase):
             ("cli", " ".join(CLI)),
             ("compliance-clippy", "cargo clippy --all-targets --all-features -- -D warnings"),
             ("extended-validation", " ".join(EXTENDED)),
+            ("doctest", " ".join(DOCTEST)),
         ]
         for workload, failed in cases:
             with self.subTest(workload=workload, command=failed):
@@ -240,15 +264,16 @@ class RunnerTests(unittest.TestCase):
         self.put("false/entry", "historical cache directory\n")
         self.run_workload("coverage")
 
-    def test_submodules_are_opt_in_and_test_only(self):
-        for workload in ("fmt", "check", "clippy", "compliance-clippy", "coverage", "cli", "extended-validation"):
+    def test_submodules_are_opt_in_and_workload_scoped(self):
+        for workload in ("fmt", "check", "clippy", "compliance-clippy", "coverage", "cli",
+                         "extended-validation", "doctest", *FEATURE_COMMANDS):
             with self.subTest(workload=workload):
                 calls = self.run_workload(workload)
                 update = ["git", "submodule", "update", "--init", "--recursive"]
                 self.assertNotIn(update, [call["cmd"] for call in calls])
                 calls = self.run_workload(workload, BUILDKITE_DEMO_INIT_SUBMODULES="1")
                 self.assertEqual(update in [call["cmd"] for call in calls],
-                                 workload in ("coverage", "cli", "extended-validation"))
+                                 workload in ("coverage", "cli", "extended-validation", "doctest", "clippy"))
 
     def test_optional_rustfs_prepull_warns_but_cli_still_runs(self):
         calls = self.run_workload("cli")
@@ -304,6 +329,86 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("No previous successful workload marker was found", self.last_stdout)
         self.assertIn("cache_marker_evidence=none",
                       (self.output("check") / "fingerprint.txt").read_text())
+
+    def test_feature_commands_match_workflow(self):
+        workflow = (ROOT / ".github/workflows/rust.yml").read_text()
+        for name, variants in (("datafusion", DATAFUSION_VARIANTS),
+                               ("datafusion-substrait", SUBSTRAIT_VARIANTS)):
+            with self.subTest(name=name):
+                workflow_variants = re.findall(
+                    rf"run: cargo xtask ci step check {name} (\S+)", workflow)
+                self.assertEqual(workflow_variants, variants)
+        self.assertIn("run: " + " ".join(DOCTEST) + "\n", workflow)
+
+    def test_feature_phases_are_individually_timed(self):
+        for workload, commands in FEATURE_COMMANDS.items():
+            with self.subTest(workload=workload):
+                calls = self.run_workload(workload)
+                output = self.output(workload)
+                variants = [command[-1] for command in commands]
+                self.assertEqual((output / "phases.tsv").read_text(),
+                                 "phase\texit_code\n" + "".join(
+                                     variant + "\t0\n" for variant in variants))
+                self.assertEqual(sorted(path.name for path in output.glob("*.time.txt")),
+                                 sorted(variant + ".time.txt" for variant in variants))
+                timed = [call["cmd"][4:] for call in calls if call["cmd"][0] == "time"]
+                self.assertEqual(timed, commands)
+
+    def test_each_feature_failure_stops_and_preserves_marker(self):
+        for workload, commands in FEATURE_COMMANDS.items():
+            marker = self.repo / "target/.buildkite-demo-cache" / (workload + ".txt")
+            for index, command in enumerate(commands):
+                with self.subTest(workload=workload, variant=command[-1]):
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    marker.write_text("previous successful run\n")
+                    calls = self.run_workload(workload, status=37,
+                                              FAIL_COMMAND=" ".join(command))
+                    self.assertEqual([call["cmd"] for call in self.cargo_calls(calls)],
+                                     commands[:index + 1])
+                    output = self.output(workload)
+                    self.assertTrue((output / "phases.tsv").read_text().endswith(
+                        command[-1] + "\t37\n"))
+                    self.assertIn("exit status 37",
+                                  (output / (command[-1] + ".time.txt")).read_text())
+                    self.assertEqual(marker.read_text(), "previous successful run\n")
+                    self.assertEqual((output / "previous-cache-success.txt").read_text(),
+                                     marker.read_text())
+                    self.assertEqual(len(list(output.glob("*.time.txt"))), index + 1)
+
+    def test_new_workload_markers_advance_only_after_success(self):
+        for workload, command in [("doctest", DOCTEST)] + [
+                (name, commands[-1]) for name, commands in FEATURE_COMMANDS.items()]:
+            with self.subTest(workload=workload):
+                marker = self.repo / "target/.buildkite-demo-cache" / (workload + ".txt")
+                self.run_workload(workload, status=37, FAIL_COMMAND=" ".join(command))
+                self.assertFalse(marker.exists())
+                self.run_workload(workload, BUILDKITE_JOB_ID="first")
+                first = marker.read_text()
+                self.assertIn("workload=" + workload + "\n", first)
+                self.run_workload(workload, BUILDKITE_JOB_ID="second")
+                second = marker.read_text()
+                self.assertNotEqual(first, second)
+                self.assertIn("buildkite_job_id=second\n", second)
+                self.assertEqual((self.output(workload) / "previous-cache-success.txt").read_text(),
+                                 first)
+                self.run_workload(workload, status=37, FAIL_COMMAND=" ".join(command))
+                self.assertEqual(marker.read_text(), second)
+                self.assertEqual(list(marker.parent.glob("*.tmp.*")), [])
+
+    def test_doctest_submodules_precede_tests_and_dirty_worktree_fails(self):
+        update = ["git", "submodule", "update", "--init", "--recursive"]
+        calls = self.run_workload("doctest", BUILDKITE_DEMO_INIT_SUBMODULES="1")
+        commands = [call["cmd"] for call in calls]
+        self.assertLess(commands.index(update), commands.index(DOCTEST))
+        self.assertEqual(commands[-1], ["git", "diff", "--exit-code"])
+        self.assertTrue((self.output("doctest") / "submodules.time.txt").exists())
+        marker = self.repo / "target/.buildkite-demo-cache/doctest.txt"
+        previous = marker.read_text()
+        self.put("tracked", "dirty\n")
+        self.run_workload("doctest", status=1)
+        self.assertEqual(marker.read_text(), previous)
+        self.assertTrue((self.output("doctest") / "phases.tsv").read_text().endswith(
+            "clean-worktree\t1\n"))
 
     def test_invalid_workload_fails_without_running_commands(self):
         self.assertEqual(self.run_workload("not-a-workload", status=2), [])

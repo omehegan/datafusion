@@ -6,7 +6,7 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 {fmt|check|coverage|clippy|compliance-clippy|cli|extended-validation}" >&2
+  echo "Usage: $0 {fmt|check|coverage|clippy|compliance-clippy|cli|extended-validation|doctest|datafusion-features|substrait-features}" >&2
   echo "Optional: BUILDKITE_DEMO_INIT_SUBMODULES=1, BUILDKITE_DEMO_PULL_RUSTFS=1 (CLI only)." >&2
   exit 2
 }
@@ -14,7 +14,7 @@ usage() {
 [[ $# -eq 1 ]] || usage
 workload=$1
 case "$workload" in
-  fmt|check|coverage|clippy|compliance-clippy|cli|extended-validation) ;;
+  fmt|check|coverage|clippy|compliance-clippy|cli|extended-validation|doctest|datafusion-features|substrait-features) ;;
   *) usage ;;
 esac
 
@@ -35,7 +35,7 @@ printf 'phase\texit_code\n' > "$output/phases.tsv"
 
 # Match setup-rust-runtime, which the CLI workflow deliberately does not use.
 case "$workload" in
-  check|coverage|clippy|extended-validation)
+  check|coverage|clippy|extended-validation|doctest|datafusion-features|substrait-features)
     export RUST_BACKTRACE=1
     export RUSTFLAGS='-C debuginfo=line-tables-only'
     export CARGO_INCREMENTAL=0
@@ -94,7 +94,7 @@ source_sha=$(git rev-parse HEAD)
 } > "$output/fingerprint.txt"
 
 case "$workload" in
-  coverage|cli|extended-validation)
+  coverage|cli|extended-validation|doctest|clippy)
     if [[ ${BUILDKITE_DEMO_INIT_SUBMODULES:-0} == 1 ]]; then
       run_phase submodules git submodule update --init --recursive
     fi
@@ -109,6 +109,23 @@ case "$workload" in
     ;;
   check)
     run_phase check cargo xtask ci step check workspace
+    ;;
+  doctest)
+    run_phase doctest cargo xtask ci step test doctest
+    run_phase clean-worktree git diff --exit-code
+    ;;
+  datafusion-features)
+    for variant in default no-default nested_expressions array_expressions avro backtrace \
+      compression crypto_expressions datetime_expressions encoding_expressions \
+      force_hash_collisions math_expressions parquet regex_expressions recursive_protection \
+      serde sql string_expressions unicode_expressions parquet_encryption; do
+      run_phase "$variant" cargo xtask ci step check datafusion "$variant"
+    done
+    ;;
+  substrait-features)
+    for variant in default no-default physical protoc; do
+      run_phase "$variant" cargo xtask ci step check datafusion-substrait "$variant"
+    done
     ;;
   coverage)
     # Remove stale producer outputs too: a successful but incomplete run must
