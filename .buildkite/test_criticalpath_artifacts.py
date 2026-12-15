@@ -104,6 +104,9 @@ class HandoffTests(unittest.TestCase):
         (self.volume / 'ci' / '.fingerprint').mkdir(parents=True)
         (self.volume / 'ci' / '.fingerprint' / 'crate').write_text('fingerprint')
         (self.volume / 'ci' / 'library.rmeta').write_text('compiled check output')
+        (self.volume / 'debug' / '.fingerprint').mkdir(parents=True)
+        (self.volume / 'debug' / '.fingerprint' / 'xtask').write_text('producer dev metadata')
+        (self.volume / 'debug' / 'datafusion-xtask').write_text('producer-root-specific binary')
         (self.producer / 'target').symlink_to(self.volume, target_is_directory=True)
         old = self.volume / 'criticalpath-handoff'
         old.mkdir()
@@ -180,6 +183,8 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue((self.producer / 'target').is_symlink())
         self.assertTrue((self.consumer / 'target').is_symlink())
         self.assertEqual((consumer_volume / 'ci/library.rmeta').read_text(), 'compiled check output')
+        self.assertEqual((consumer_volume / 'ci/.fingerprint/crate').read_text(), 'fingerprint')
+        self.assertFalse((consumer_volume / 'debug').exists())
         self.assertEqual((self.consumer / 'source.rs').stat().st_mtime_ns, self.stamp)
         self.assertTrue((self.consumer / 'source link').is_symlink())
         self.assertEqual(os.readlink(self.consumer / 'source link'), 'source.rs')
@@ -201,6 +206,7 @@ class HandoffTests(unittest.TestCase):
                 self.assertFalse(any('.criticalpath-staging.' in n for n in names))
                 self.assertFalse(any(n == 'target/buildkite-demo' or n.startswith('target/buildkite-demo/')
                                      for n in names))
+                self.assertFalse(any(n == 'target/debug' or n.startswith('target/debug/') for n in names))
                 self.assertFalse(any('credentials' in n or '.git/' in n for n in names))
                 if 'workspace' in name:
                     self.assertIn('.buildkite/' + SCRIPT.name, names)
@@ -224,6 +230,22 @@ class HandoffTests(unittest.TestCase):
             self.assertIn(f'restore-{phase}\t0', phases)
             self.assertTrue((output / f'restore-{phase}.time.txt').exists())
         self.assertNotIn('SECRET_SENTINEL', packed.stdout + packed.stderr + restored.stdout + restored.stderr + logs)
+
+    def test_dev_profile_is_excluded_not_deleted_on_restore(self):
+        self.pack()
+        with tarfile.open(self.store / 'check-workspace.tar.gz') as archive:
+            names = archive.getnames()
+            self.assertFalse(any(n == 'target/debug' or n.startswith('target/debug/') for n in names))
+            self.assertIn('target/ci/library.rmeta', names)
+            self.assertIn('target/ci/.fingerprint/crate', names)
+        consumer_debug = self.consumer / 'target/debug'
+        consumer_debug.mkdir(parents=True)
+        local_xtask = consumer_debug / 'datafusion-xtask'
+        local_xtask.write_text('consumer-local binary')
+        self.restore()
+        self.assertEqual(local_xtask.read_text(), 'consumer-local binary')
+        self.assertFalse((consumer_debug / '.fingerprint/xtask').exists())
+        self.assertEqual((self.consumer / 'target/ci/library.rmeta').read_text(), 'compiled check output')
 
     def test_symlinked_registry_restores_contents_into_regular_registry(self):
         hosted = self.root / 'registry-volume'

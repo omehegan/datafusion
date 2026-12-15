@@ -115,12 +115,14 @@ PY
 if [[ $mode == pack ]]; then
   git diff --exit-code HEAD -- >/dev/null
   # Cache archives dereference hosted volume symlinks, while the separate
-  # tracked-source pass preserves source symlinks and timestamps.
+  # tracked-source pass preserves source symlinks and timestamps. Exclude the
+  # dev profile because xtask embeds its producer checkout path at compile time.
   # shellcheck disable=SC2016 # Positional parameters belong to the child shell.
   phase pack bash -euo pipefail -c '
     git ls-files -z | "$1" --format=posix --null -T - -cf "$2/check-workspace.tar"
     "$1" --dereference --anchored --exclude="target/.criticalpath-staging.*" \
-      --exclude="target/buildkite-demo" -rf "$2/check-workspace.tar" target
+      --exclude="target/buildkite-demo" --exclude="target/debug" \
+      -rf "$2/check-workspace.tar" target
     gzip -1 "$2/check-workspace.tar"
     "$1" --dereference -C "$CARGO_HOME" --anchored --no-wildcards-match-slash \
       --exclude="registry/src/*/*/false" -cf - registry | gzip -1 > "$2/check-registry.tar.gz"
